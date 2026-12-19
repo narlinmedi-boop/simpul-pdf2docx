@@ -1,15 +1,57 @@
-FROM python:3.11-slim
+import base64
+import os
+import tempfile
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from pdf2docx import Converter
 
-WORKDIR /app
+app = FastAPI(title="SiMPUL PDF to DOCX Converter")
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libgl1 libglib2.0-0 \
-    && rm -rf /var/lib/apt/lists/*
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+class ConvertRequest(BaseModel):
+    pdf_base64: str
+    file_name: str = "Dokumen.pdf"
 
-COPY app.py .
+@app.get("/")
+def health_check():
+    return {"status": "Online", "service": "SiMPUL pdf2docx Converter"}
 
-EXPOSE 7860
-CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-7860}"]
+@app.post("/convert")
+def convert_pdf_to_docx(req: ConvertRequest):
+    b64 = req.pdf_base64.strip()
+    if "," in b64:
+        b64 = b64.split(",", 1)[1]
+
+    raw_name = req.file_name.rsplit(".", 1)[0].strip() or "Dokumen"
+    safe_name = "".join(c if c.isalnum() or c in " _-" else "_" for c in raw_name)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pdf_path = os.path.join(tmpdir, "input.pdf")
+        docx_path = os.path.join(tmpdir, "output.docx")
+
+        with open(pdf_path, "wb") as f:
+            f.write(base64.b64decode(b64))
+
+        cv = Converter(pdf_path)
+        try:
+            cv.convert(docx_path, start=0, end=None)
+        finally:
+            cv.close()
+
+        with open(docx_path, "rb") as f:
+            docx_b64 = base64.b64encode(f.read()).decode("utf-8")
+
+    return {
+        "status": "Sukses",
+        "engine": "Server Sendiri (pdf2docx)",
+        "file_name": f"{safe_name}.docx",
+        "docx_base64": docx_b64,
+        "preview_html": ""
+    }
